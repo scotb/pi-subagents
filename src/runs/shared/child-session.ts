@@ -621,7 +621,7 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 				const newSessionOptions = launch.parentSessionFile ? { parentSession: launch.parentSessionFile } : undefined;
 				const newSessionFile = launch.storage.kind === "file" && !fs.existsSync(launch.storage.sessionFile);
 				const sessionManager = launch.storage.kind === "file"
-					? pi.SessionManager.open(launch.storage.sessionFile, undefined, launch.cwd)
+					? pi.SessionManager.open(launch.storage.sessionFile, path.dirname(launch.storage.sessionFile), launch.cwd)
 					: launch.storage.kind === "dir"
 						? pi.SessionManager.create(launch.cwd, launch.storage.sessionDir, newSessionOptions)
 						: launch.storage.kind === "memory"
