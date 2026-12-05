@@ -171,3 +171,23 @@ extensions file-level failures). Backup tag:
   `356d346e` (9 commits past the v1.7.0 tag). Pushes: user runs
   `git push --force-with-lease origin self-compact` and
   `git push origin main`.
+- 2026-12-05: rebased onto upstream main `84735ce7` from fork point
+  `1613d5ed`. 21 commits, zero conflict stops. Content diff of the patch
+  series: identical (SHAs only — no fork content lost). Follow-up:
+  `110f94a6` Pi 1.8.0 compatibility — devDeps `@earendil-works/pi-*`
+  1.7.0 → 1.8.0, and an explicit `path.dirname(sessionFile)` sessionDir in
+  `SessionManager.open` (child-session.ts): pi 1.8.0 changed
+  `open(path, undefined)` to use the session cwd's default directory
+  instead of the file's parent directory (new `getCustomSessionDir`,
+  changed `usesDefaultSessionDir` semantics); child file storage must
+  stay in the fork-managed storage dir, so the parent dir is passed
+  explicitly — restores the 1.7.0 behavior. Typecheck PASS against
+  1.8.0. The 4 known by-design failures verified identical
+  (agent-frontmatter 95/94, agent-management 70/69, agent-overrides
+  64/63, default-extensions 9/6); extension-module-preload 1 env
+  assertion; run-child-session env failures (unref'd timers, 0/0);
+  await-async-run 13/13 isolated. Backup tag:
+  `backup/self-compact-pre-rebase-2026-12-04`. Pi main head at build
+  time: `0c09d43a`. Pushes: user runs
+  `git push --force-with-lease origin self-compact` and
+  `git push origin main`.
