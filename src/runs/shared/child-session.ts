@@ -12,7 +12,7 @@ import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { cleanupSessionResources, registerSessionResourceCleanup } from "@earendil-works/pi-ai";
-import type { ExtensionAPI, ExtensionContext, ToolCallEvent, ToolCallEventResult, ToolDefinition } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { CHILD_COMMAND_TOOL, createChildCommandRuntime } from "./child-commands.ts";
 import { supervisorChannelDir } from "./child-tool-plan.ts";
 import { installChildFastMode } from "./child-fast-mode.ts";
@@ -314,7 +314,7 @@ function applyProcessEnv(values: Record<string, string | undefined> | undefined)
  * through the explicit `builtin:mcp` path even with `noExtensions`, and `replaceable` lets an
  * ambient MCP extension that registers `/mcp` replace it, as in the parent.
  */
-function selectedBuiltinMcpExtension(pi: PiCodingAgentModule, selections: ReadonlyArray<{ name: string; selector: string }>, readinessTool: () => ToolDefinition | undefined): ChildHookExtension & { builtin: true; replaceable: true; waitForTools(signal: AbortSignal, loadError: () => string | undefined): Promise<void> } {
+function selectedBuiltinMcpExtension(pi: PiCodingAgentModule, selections: ReadonlyArray<{ name: string; selector: string }>): ChildHookExtension & { builtin: true; replaceable: true; waitForTools(signal: AbortSignal, loadError: () => string | undefined): Promise<void> } {
 	// Pi 0.99 export; the pinned SDK types predate it.
 	const createMcpExtension = (pi as { createMcpExtension?: () => (api: ExtensionAPI) => void | Promise<void> }).createMcpExtension;
 	if (typeof createMcpExtension !== "function") throw new Error(`Selected built-in MCP tools (${selections.map(({ name }) => name).join(", ")}) need a Pi version with built-in MCP.`);
@@ -331,45 +331,62 @@ function selectedBuiltinMcpExtension(pi: PiCodingAgentModule, selections: Readon
 		return have.tool !== undefined && have.server === want.server && (want.tool === undefined || want.tool === have.tool);
 	};
 	const mcp = createMcpExtension();
-	type ToolCallHandler = (event: ToolCallEvent, ctx: ExtensionContext) => Promise<ToolCallEventResult | void> | ToolCallEventResult | void;
 	let waitForTools: ((signal: AbortSignal) => Promise<void>) | undefined;
-	let checkingStartup = false;
 	const factory = async (api: ExtensionAPI) => {
-		const toolCallHandlers: ToolCallHandler[] = [];
 		await mcp(new Proxy(api, {
 			get(target, prop) {
 				// The allowlist can omit codemode. Only MCP's startup hook sees its
 				// host-owned metadata; the session's tool set and permissions do not change.
-				if (prop === "getAllTools") return () => checkingStartup && readinessTool() ? [readinessTool()!] : target.getAllTools();
 				if (prop === "registerTool") {
 					return (tool: Parameters<ExtensionAPI["registerTool"]>[0] & { exposure?: string }) =>
 						target.registerTool({ ...tool, exposure: granted(tool) ? "direct" : "hidden" } as typeof tool);
-				}
-				if (prop === "on") {
-					return (event: string, handler: ToolCallHandler) => {
-						if (event === "tool_call") toolCallHandlers.push(handler);
-						return target.on(event as "tool_call", handler);
-					};
 				}
 				const value = Reflect.get(target, prop, target);
 				return typeof value === "function" ? value.bind(target) : value;
 			},
 		}));
-		api.on("session_start", (_event, ctx) => {
+		api.on("session_start", () => {
 			waitForTools = async (signal) => {
-				if (toolCallHandlers.length === 0) throw new Error(`Selected built-in MCP tools (${selections.map(({ name }) => name).join(", ")}) need Pi 0.99.2 or later; earlier built-in MCP cannot report when its servers have connected.`);
-				// Run only MCP's readiness hook, not a tool or script. Pi 1.0 recognizes its
-				// own codemode schema; newer hosts use that tool's reachesTools metadata.
-				const event: ToolCallEvent = { type: "tool_call", toolCallId: "pi-subagents:mcp-startup", toolName: "codemode", input: { code: selections.map(({ name }) => `tools.${name}`).join(";\n") } };
-				const context = new Proxy(ctx, { get: (target, prop, receiver) => prop === "signal" ? signal : Reflect.get(target, prop, receiver) });
-				checkingStartup = true;
-				try {
-					for (const handler of toolCallHandlers) {
-						if (signal.aborted) return;
-						const result = await handler(event, context);
-						if (result?.block) throw new Error(result.reason ?? "MCP startup readiness was blocked.");
+				// Pi 1.10+ declares each connecting server with codemode or deferred tools as a
+				// pending namespace; its `ready` settles when the tools are registered and
+				// rejects with the reason the server did not connect. Servers with only
+				// direct tools are never pending, and settled servers drop out, so a missing
+				// namespace means "already settled" — the missing-tool verification reports a
+				// failed one. (Pi 0.99–1.9 had no namespace: the probe fired a synthetic
+				// codemode `tool_call` and leaned on MCP's `reachesTools` hook, which 1.10
+				// no longer honors for codemode.)
+				const pending = new Map(api.getPendingNamespaces().map((entry): [string, Promise<void>] => [entry.namespace.name, entry.ready]));
+				const wanted = new Map<string, string[]>();
+				for (const { name, selector } of selections) {
+					const server = split(selector).server;
+					if (server === undefined) continue;
+					const list = wanted.get(server) ?? [];
+					list.push(name);
+					wanted.set(server, list);
+				}
+				for (const [server, names] of wanted) {
+					const ready = pending.get(`mcp__${server}`);
+					if (ready === undefined) continue;
+					let onAbort: (() => void) | undefined;
+					const aborting = new Promise<void>((resolve) => {
+						if (signal.aborted) resolve();
+						else {
+							onAbort = resolve;
+							signal.addEventListener("abort", onAbort, { once: true });
+						}
+					});
+					let outcome: "ok" | "aborted" | { reason: unknown };
+					try {
+						outcome = await Promise.race([
+							ready.then(() => "ok" as const, (reason: unknown) => ({ reason })),
+							aborting.then(() => "aborted" as const),
+						]);
+					} finally {
+						if (onAbort) signal.removeEventListener("abort", onAbort);
 					}
-				} finally { checkingStartup = false; }
+					if (outcome === "aborted") return;
+					if (outcome !== "ok") throw new Error(`MCP server "${server}" for tool ${names.join(", ")} did not connect: ${outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason)}`);
+				}
 			};
 		});
 	};
@@ -524,8 +541,7 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 			const disposedSinceStart = () => globalDisposals !== globalDisposalsAtStart || parentDisposalEpoch(launch.parentSessionFile) !== parentEpochAtStart;
 			const pi = await loadPiCodingAgent();
 			const builtinMcpTools = launch.builtinMcpTools ?? [];
-			let readinessTool: ToolDefinition | undefined;
-			const builtinMcp = builtinMcpTools.length ? selectedBuiltinMcpExtension(pi, builtinMcpTools, () => readinessTool) : undefined;
+			const builtinMcp = builtinMcpTools.length ? selectedBuiltinMcpExtension(pi, builtinMcpTools) : undefined;
 			const modelRuntime = launch.parentProviderRegistry
 				? await pi.ModelRuntime.create()
 				: await sharedRuntime(pi);
@@ -552,7 +568,6 @@ export function createDefaultChildSessionFactory(options: DefaultChildSessionFac
 				? [{ name: "codemode", replaceable: true, factory: (api: ExtensionAPI) => createCodemodeExtension()(new Proxy(api, {
 					get(target, prop) {
 						if (prop === "registerTool") return (tool: ToolDefinition) => {
-							if (tool.name === "codemode") readinessTool = tool;
 							target.registerTool(codemodeAllowed ? tool : { ...tool, exposure: "hidden" } as ToolDefinition);
 						};
 						const value = Reflect.get(target, prop, target);
