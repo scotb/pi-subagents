@@ -191,3 +191,29 @@ extensions file-level failures). Backup tag:
   time: `0c09d43a`. Pushes: user runs
   `git push --force-with-lease origin self-compact` and
   `git push origin main`.
+- 2026-12-06: rebased onto upstream main `5781b594` from fork point
+  `84735ce7`. 23 commits, 1 conflict stop:
+  - `390f222e` (src/runs/background/run-child-session.ts +
+    test/unit/run-child-session.test.ts): the fork's resume-delivery gate
+    supersedes upstream's plain `if (interrupted || timedOut || stopped)`
+    prompt block — kept the fork's gate (`armResumeDeliveryGate`,
+    `deliveryMode`, follow-up path). Test file kept both sides:
+    upstream's #3406 partial-result test plus the fork's three
+    resume-delivery-gate tests.
+  Content diff of the patch series: SHAs plus base-context shifts around
+  the conflict — no fork content lost. Follow-up: Pi 1.10.0
+  compatibility — devDeps `@earendil-works/pi-*` 1.8.0 → 1.10.0, and the
+  built-in MCP readiness probe in child-session.ts rewritten: Pi 1.10 no
+  longer honors codemode `reachesTools` (it always returns `[]`), so the
+  synthetic codemode `tool_call` probe can no longer gate MCP startup. The
+  probe now awaits each connecting server's pending namespace
+  (`pi.getPendingNamespaces()`): `ready` settles when the server's tools
+  are registered and rejects with the connection-failure reason. Typecheck
+  PASS against 1.10.0. The 4 known by-design failures verified identical
+  (agent-frontmatter 95/94, agent-management 72/71, agent-overrides 64/63,
+  default-extensions 9/6 — agent-management +2 tests from upstream).
+  Backup tag: `backup/self-compact-pre-rebase-2026-12-06`. Pi main head at
+  build time: `2950b742` (40 commits past the v1.10.0 tag — p4 app work,
+  not coding-agent CLI). Pushes: user runs
+  `git push --force-with-lease origin self-compact` and
+  `git push origin main`.
